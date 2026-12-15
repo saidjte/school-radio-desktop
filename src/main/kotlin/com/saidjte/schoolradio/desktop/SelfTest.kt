@@ -2726,6 +2726,13 @@ object SelfTest {
                 // وذاكرته المشتركة، وكل مقطع محلول من رابط يُشتق غلافًا من معرّفه.
                 selftestV55()
 
+                // ============ v0.56.0: مسح المكتبة وإعادة الربط الجماعي ============
+                // طلب: «في تبويب الموسيقى أضف إمكانية مسح محتويات المكتبة الصوتية
+                // وإعادة الربط الجماعي للمكتبة» — المسح يفرّغ الفهرس كله ويحفظ
+                // التصنيفات ولا يعيد الهويات، والربط الجماعي يعيد المفقود كلها
+                // بمطابقة الأسماء داخل مجلد ونتيجة صادقة كم أُعيد وكم بقي.
+                selftestV56()
+
             println("SELFTEST OK — version $APP_VERSION")
         } finally {
             tmp.listFiles()?.forEach { it.delete() }
@@ -2949,5 +2956,58 @@ object SelfTest {
         check(YouTubeThumbs.thumbUrl(v.videoId) == "https://i.ytimg.com/vi/v55selftest01/mqdefault.jpg") {
             "v55 resolved video derivable thumb"
         }
+    }
+
+    /**
+     * كتلة فحص v0.56 (مسح المكتبة وإعادة الربط الجماعي) — بلا شبكة وعتاد:
+     * المسح يفرّغ الفهرس ويحفظ التصنيفات ولا يعيد الهويات، والربط الجماعي
+     * يعيد المفقود بمطابقة الأسماء داخل مجلد بنتيجة صادقة كم بقي مفقودًا.
+     */
+    private fun selftestV56() {
+        val root = kotlin.io.path.createTempDirectory("selftest-v56").toFile()
+        val store = com.saidjte.schoolradio.desktop.data.MusicLibraryStore(File(root, "lib.json"))
+        fun fake(name: String) = File(root, name).apply { writeBytes(byteArrayOf(1, 2, 3)) }
+
+        // 1) المسح الجماعي: فهرس يُفرَّغ وتصنيفات تبقى وهويات لا تُعاد
+        store.addCategory("فقرات الطلاب")
+        val first = store.addFiles(listOf(fake("v56a.mp3")), "الأناشيد المدرسية").added.first()
+        check(store.entries().size == 1) { "v56 entry imported" }
+        check(store.clear()) { "v56 clear succeeds on non-empty" }
+        check(store.entries().isEmpty()) { "v56 entries emptied" }
+        check(store.categories().containsAll(listOf("الأناشيد المدرسية", "فقرات الطلاب"))) {
+            "v56 categories kept after clear"
+        }
+        val second = store.addFiles(listOf(fake("v56b.mp3")), "فقرات متنوعة").added.first()
+        check(second.id > first.id) { "v56 nextId keeps ascending after clear" }
+        // مسحٌ ثانٍ ينجح (فيه مقطع) ثم مسحٌ على الفارغة يُصدّق false — لا نجاح كاذب
+        check(store.clear()) { "v56 second clear succeeds on refilled" }
+        check(!store.clear()) { "v56 clear on empty is honest false" }
+
+        // 2) الربط الجماعي: مفقود يعود بمطابقة اسم الملف داخل مجلد جديد
+        val newDir = kotlin.io.path.createTempDirectory("selftest-v56-new").toFile()
+        val healthy = fake("v56keep.mp3")
+        val gone = fake("v56gone.mp3")
+        store.addFiles(listOf(healthy, gone), "فقرات متنوعة")
+        check(store.missingPaths().isEmpty()) { "v56 all healthy before" }
+        gone.delete()
+        check(store.missingPaths() == setOf(gone.path)) { "v56 gone detected" }
+        val copy = File(newDir, "v56gone.mp3").apply { writeBytes(byteArrayOf(9)) }
+        val r = store.relinkAllFromFolder(newDir)
+        check(r.relinked == 1 && r.stillMissing == 0) { "v56 relinked=${r.relinked} missing=${r.stillMissing}" }
+        check(store.entries().first { it.title == "v56gone" }.path == copy.path) { "v56 relinked to new copy" }
+        check(store.entries().first { it.title == "v56keep" }.path == healthy.path) { "v56 healthy untouched" }
+
+        // 3) النتيجة الصادقة: مجلد بلا مطابقة ⇒ صفر مع إبقاء العدّ
+        val stray = fake("v56stray.mp3")
+        store.addFiles(listOf(stray), "فقرات متنوعة")
+        stray.delete()
+        val emptyDir = kotlin.io.path.createTempDirectory("selftest-v56-empty").toFile()
+        val r2 = store.relinkAllFromFolder(emptyDir)
+        check(r2.relinked == 0 && r2.stillMissing == 1) { "v56 honest zero (r=${r2.relinked} m=${r2.stillMissing})" }
+
+        // تنظيف مجلدات الفحص كلها
+        root.deleteRecursively()
+        newDir.deleteRecursively()
+        emptyDir.deleteRecursively()
     }
 }

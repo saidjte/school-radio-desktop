@@ -112,6 +112,80 @@ class MusicLibraryStore(private val file: File) {
         return ImportResult(added, skipped)
     }
 
+    /**
+     * مسح محتويات المكتبة كلها (طلب v0.56.0): تُحذف كل المقاطع من كل التصنيفات
+     * ويبقى هيكل التصنيفات كما هو (الافتراضية السبع + المخصصة) — ملفات القرص
+     * نفسها لا تُمس، هذا فهرسٌ يُعاد بناؤه لا حذف ملفات. الهويات لا تُعاد
+     * (nextId تصاعدي دائم) كي لا تتصادم هوية قديمة مرجعية بهوية جديدة.
+     */
+    fun clear(): Boolean {
+        if (doc.entries.isEmpty()) return false
+        doc = doc.copy(entries = emptyList())
+        persist()
+        return true
+    }
+
+    /** نتيجة إعادة الربط الجماعي: عدد المُعاد ربطها + من بقي مفقودًا. */
+    data class RelinkAllResult(val relinked: Int, val stillMissing: Int)
+
+    /**
+     * إعادة الربط الجماعي (طلب v0.56.0): مطابقة مقاطع المكتبة المفقودة بملفات
+     * مجلد جديد — بالمطابقة الحرفية لاسم الملف بلا امتداد أولًا (نفس عنوان
+     * المقطع)، فبمطابقة تجاهل حالة الأحرف والامتداد إن بقيت نواقص. مقاطع
+     * المجلد المرتبطة أصلًا بمسار صالح لا تُمس؛ والملفات المستعملة لا تُستهلك
+     * مرتين. النتيجة صادقة: كم أُعيد ربطه وكم بقي مفقودًا — لا نجاح صامت.
+     */
+    fun relinkAllFromFolder(folder: File): RelinkAllResult {
+        if (!folder.isDirectory) return RelinkAllResult(0, missingPaths().size)
+        val pool = folder.listFiles { f -> f.isFile }?.sortedBy { it.name } ?: emptyList()
+        if (pool.isEmpty()) return RelinkAllResult(0, missingPaths().size)
+
+        fun LibraryEntry.titleKey() = (title ?: "").trim()
+        val missing = doc.entries.filter { e ->
+            val p = e.path ?: return@filter false
+            !File(p).isFile
+        }
+        if (missing.isEmpty()) return RelinkAllResult(0, 0)
+
+        val used = doc.entries.mapNotNull { it.path }.filter { File(it).isFile }.toMutableSet()
+        var relinked = 0
+        val remaining = missing.toMutableList()
+
+        // المرحلة 1: مطابقة حرفية كاملة (عنوان المقطع = اسم الملف بلا امتداد)
+        val byExactName = pool.groupBy { it.nameWithoutExtension }
+        val entries = doc.entries.toMutableList()
+        for (e in remaining.toList()) {
+            val candidates = byExactName[e.titleKey()].orEmpty()
+            val f = candidates.firstOrNull { it.path !in used }
+            if (f != null) {
+                val i = entries.indexOfFirst { it.id == e.id }
+                entries[i] = entries[i].copy(path = f.path)
+                used += f.path
+                relinked++
+                remaining.remove(e)
+            }
+        }
+        // المرحلة 2: حالة أحرف/امتداد — العناوين المستوردة من أقراص أخرى
+        val byLowerName = pool.groupBy { it.nameWithoutExtension.lowercase() }
+        for (e in remaining.toList()) {
+            val key = e.titleKey().lowercase()
+            val candidates = byLowerName[key].orEmpty()
+            val f = candidates.firstOrNull { it.path !in used }
+            if (f != null) {
+                val i = entries.indexOfFirst { it.id == e.id }
+                entries[i] = entries[i].copy(path = f.path)
+                used += f.path
+                relinked++
+                remaining.remove(e)
+            }
+        }
+        if (relinked > 0) {
+            doc = doc.copy(entries = entries)
+            persist()
+        }
+        return RelinkAllResult(relinked, remaining.size)
+    }
+
     /** إعادة ربط ملف مفقود بمسار جديد (نفس اسم المكتبة يتغير موقعه). */
     fun relink(id: Long, newPath: File): Boolean {
         if (!newPath.isFile) return false

@@ -55,6 +55,10 @@ private enum class MusicMode(val label: String) {
  * عمود المحتوى: قوائم تشغيل مسماة (إنشاء/تسمية/حذف/تبديل) بقائمة حية قابلة
  * للترتيب والإزالة، ومكتبة صوتية مصنفة بأرقام على رقائق التصنيف ونقل مقطع
  * بين التصنيفات — مع البحث وكشف المفقود وإعادة ربطه.
+ * صيانة المكتبة (v0.56.0): زر «مسح المكتبة» يفرّغ الفهرس كله بحوار تأكيد
+ * يبين ما يبقى (التصنيفات وملفات القرص وقوائم التشغيل)، وزر «إعادة ربط
+ * جماعي» يعيد كل المفقود دفعة واحدة بمطابقة الأسماء داخل مجلد يختاره
+ * المستخدم — وعدّاد المفقود بجوار عدّاد الملفات في شريط الأزرار.
  */
 @Composable
 fun MusicTab(vm: AppViewModel) {
@@ -674,6 +678,8 @@ private fun LibraryPane(vm: AppViewModel) {
     var newCategoryText by remember { mutableStateOf("") }
     var moveTarget by remember { mutableStateOf<LibraryEntry?>(null) }
     var moveMenu by remember { mutableStateOf(false) }
+    // حوار تأكيد مسح المكتبة كلها (v0.56.0) — فعل مدمر فلا يتم بضغطة واحدة
+    var showClearLibrary by remember { mutableStateOf(false) }
 
     val visible = remember(entries, query, selectedCategory) {
         vm.visibleLibraryEntries(selectedCategory)
@@ -720,9 +726,24 @@ private fun LibraryPane(vm: AppViewModel) {
                 showNewCategory = true
             }
         )
+        // صيانة المكتبة (v0.56.0): مسح الفهرس كله وإعادة ربط المفقود جماعيًا
+        SecondaryAction(
+            text = "مسح المكتبة",
+            enabled = entries.isNotEmpty(),
+            onClick = { showClearLibrary = true }
+        )
+        SecondaryAction(
+            text = "إعادة ربط جماعي",
+            enabled = missingIds.isNotEmpty(),
+            onClick = {
+                val dir = FilePickers.pickAudioFolder()
+                if (dir != null) vm.relinkLibraryFromFolder(dir)
+            }
+        )
         Spacer(Modifier.weight(1f))
         Text(
-            "${entries.size} ملفًا",
+            "${entries.size} ملفًا" +
+                    if (missingIds.isNotEmpty()) " · ${missingIds.size} مفقودًا" else "",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -910,6 +931,33 @@ private fun LibraryPane(vm: AppViewModel) {
             },
             dismissButton = {
                 TextButton(onClick = { showNewCategory = false }) { Text("إلغاء") }
+            }
+        )
+    }
+
+    // حوار تأكيد مسح المكتبة كلها (v0.56.0): يذكر ما سيبقى وما سيُفرَّغ —
+    // الفهرس فقط يُمسح (التصنيفات وملفات القرص تبقى)، وقوائم التشغيل لا تمس.
+    if (showClearLibrary) {
+        AlertDialog(
+            onDismissRequest = { showClearLibrary = false },
+            title = { Text("مسح محتويات المكتبة") },
+            text = {
+                Text(
+                    "سيُفرَّغ فهرس المكتبة من مقاطعه كلها (${entries.size} ملفًا).\n\n" +
+                            "• ملفاتك على القرص لا تُحذف — المسح يشمل الفهرس وحده.\n" +
+                            "• التصنيفات (الافتراضية والمخصصة) تبقى كما هي.\n" +
+                            "• قوائم التشغيل المسماة لا تتأثر.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.clearLibrary()
+                    showClearLibrary = false
+                }) { Text("مسح المكتبة", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearLibrary = false }) { Text("إلغاء") }
             }
         )
     }

@@ -1925,6 +1925,41 @@ class AppViewModel {
         return ok
     }
 
+    // ================= مسح المكتبة وإعادة الربط الجماعي (v0.56.0) =================
+    // طلب: «في تبويب الموسيقى أضف إمكانية مسح محتويات المكتبة الصوتية وإعادة
+    // الربط الجماعي للمكتبة» — المسح يفرّغ الفهرس كله (لا ملفات القرص)، وإعادة
+    // الربط الجماعي تعيد المفقود كلها دفعة واحدة بمطابقة الأسماء داخل مجلد.
+
+    /** مسح محتويات المكتبة الصوتية كلها — الفهرس فقط؛ ملفات القرص لا تُمس. */
+    fun clearLibrary() {
+        val before = _libraryEntries.value.size
+        val ok = libraryStore.clear()
+        refreshLibraryState()
+        _lastLibraryMessage.value = when {
+            !ok -> "المكتبة فارغة أصلًا — لا شيء يُمسح"
+            else -> "مُسحت محتويات المكتبة ($before ملفًا) — ملفات القرص نفسها لم تُمس"
+        }
+    }
+
+    /**
+     * إعادة الربط الجماعي: يختار المستخدم مجلدًا فيه نسخ الملفات المفقودة،
+     * فتُطابَق كل المقاطع المفقودة دفعة واحدة بمطابقة الأسماء — النتيجة
+     * صادقة في الرسالة: كم أُعيد ربطه وكم بقي مفقودًا.
+     */
+    fun relinkLibraryFromFolder(folder: File) {
+        val r = libraryStore.relinkAllFromFolder(folder)
+        refreshLibraryState()
+        _lastLibraryMessage.value = when {
+            r.relinked > 0 && r.stillMissing == 0 ->
+                "أُعيد ربط ${r.relinked} ملفًا جماعيًا — لا مفقود بعد الآن"
+            r.relinked > 0 ->
+                "أُعيد ربط ${r.relinked} ملفًا جماعيًا · بقي ${r.stillMissing} مفقودًا"
+            else ->
+                "لم يُعاد ربط أي ملف — تأكد أن أسماء الملفات في المجلد تطابق عناوين المقاطع" +
+                        if (r.stillMissing > 0) " (بقي ${r.stillMissing} مفقودًا)" else ""
+        }
+    }
+
     /** إضافة عنصر مكتبة إلى القائمة الجارية (وفق ميزة «ربط» نسخة الهاتف). */
     fun addLibraryToPlaylist(entry: LibraryEntry) {
         val f = File(entry.path ?: return)
