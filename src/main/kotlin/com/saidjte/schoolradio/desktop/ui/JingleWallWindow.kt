@@ -3,6 +3,7 @@ package com.saidjte.schoolradio.desktop.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,14 +16,20 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -110,6 +117,9 @@ private fun JingleWallContent(vm: AppViewModel, onClose: () -> Unit) {
     val volume by vm.jingles.volume.collectAsState()
     val sc = LocalStudioColors.current
 
+    // حوار «من المكتبة» (v0.57.0): -1 = مغلق، وإلا موضع البطاقة المنتظرة
+    var librarySlot by remember { mutableStateOf(-1) }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -169,9 +179,22 @@ private fun JingleWallContent(vm: AppViewModel, onClose: () -> Unit) {
                     vm = vm,
                     pad = pad,
                     isPlaying = pad.index in playing,
-                    error = errors[pad.index]
+                    error = errors[pad.index],
+                    onPickFromLibrary = { librarySlot = pad.index }
                 )
             }
+        }
+
+        // حوار «من المكتبة» (v0.57.0): التعيين من المكتبة المركزية بلا حوار ملفات
+        if (librarySlot >= 0) {
+            LibraryJinglePickerDialog(
+                vm = vm,
+                onPick = { entryId ->
+                    vm.assignJingleFromLibrary(librarySlot, entryId)
+                    librarySlot = -1
+                },
+                onDismiss = { librarySlot = -1 }
+            )
         }
 
         // المستوى العام للجينلات — يسري على الجاري فورًا ويُحفظ
@@ -200,7 +223,13 @@ private fun JingleWallContent(vm: AppViewModel, onClose: () -> Unit) {
 }
 
 @Composable
-private fun JinglePadCell(vm: AppViewModel, pad: JinglePad, isPlaying: Boolean, error: String?) {
+private fun JinglePadCell(
+    vm: AppViewModel,
+    pad: JinglePad,
+    isPlaying: Boolean,
+    error: String?,
+    onPickFromLibrary: () -> Unit
+) {
     val file = pad.path?.let { File(it) }
     val missing = file != null && !file.isFile
     var durationMs by remember(pad.path) { mutableStateOf(0L) }
@@ -317,20 +346,21 @@ private fun JinglePadCell(vm: AppViewModel, pad: JinglePad, isPlaying: Boolean, 
             }
         }
 
-        // أفعال مصغّرة تتسع الثلاثة في عرض البطاقة: تشغيل/تعيين/مسح
+        // أفعال مصغّرة تتسع في عرض البطاقة: تشغيل/تعيين/من المكتبة/مسح
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             if (pad.isEmpty || missing) {
                 MiniAction(text = "تعيين", filled = true, onClick = { pickAndAssign(vm, pad.index) })
+                MiniAction(text = "من المكتبة", filled = false, onClick = onPickFromLibrary)
             } else {
                 MiniAction(
                     text = if (isPlaying) "إيقاف" else "تشغيل",
                     filled = true,
                     onClick = { vm.toggleJingle(pad.index) }
                 )
-                MiniAction(text = "تعيين", filled = false, onClick = { pickAndAssign(vm, pad.index) })
+                MiniAction(text = "من المكتبة", filled = false, onClick = onPickFromLibrary)
                 MiniAction(text = "مسح", filled = false, onClick = { vm.clearJingle(pad.index) })
             }
         }
@@ -353,6 +383,130 @@ private fun MiniAction(text: String, filled: Boolean, onClick: () -> Unit) {
             )
             .clickable(onClick = onClick)
             .padding(horizontal = 9.dp, vertical = 4.dp)
+    )
+}
+
+/**
+ * حوار «من المكتبة» لجدار الجينغل (v0.57.0 — مبدأ المكتبة المركزية): تعيين
+ * موضع من مقاطع المكتبة الصوتية المستوردة مسبقًا بلا إعادة اختيار ملف من
+ * القرص — بحث وتصفية بالتصنيف، والمفقود يظهر معطلاً بصريًا مع سببه.
+ * يعيد هوية المقطع المختار عبر onPick (الحوار لا يعرف الموضع — الاستدعاء يفعل).
+ */
+@Composable
+private fun LibraryJinglePickerDialog(
+    vm: AppViewModel,
+    onPick: (Long) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val entries by vm.libraryEntries.collectAsState()
+    val categories by vm.libraryCategories.collectAsState()
+    val missingIds by vm.missingLibraryIds.collectAsState()
+    var query by remember { mutableStateOf("") }
+    var category by remember { mutableStateOf<String?>(null) }
+
+    val visible = remember(entries, query, category) {
+        entries.filter { e ->
+            (category == null || e.category == category) &&
+                    (query.isBlank() ||
+                            (e.title ?: "").contains(query.trim(), ignoreCase = true) ||
+                            (e.category ?: "").contains(query.trim(), ignoreCase = true))
+        }
+    }
+
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("تعيين من المكتبة الصوتية") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "المكتبة المركزية: كل ما استوردته مرة واحدة في صفحة الموسيقى يظهر هنا —",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("بحث بالعنوان…") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().observesTextEditing()
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilterChip(
+                        selected = category == null,
+                        onClick = { category = null },
+                        label = { Text("الكل") }
+                    )
+                    categories.forEach { c ->
+                        FilterChip(
+                            selected = category == c,
+                            onClick = { category = if (category == c) null else c },
+                            label = { Text(c, maxLines = 1) }
+                        )
+                    }
+                }
+                if (visible.isEmpty()) {
+                    Text(
+                        if (entries.isEmpty()) "المكتبة فارغة — استورد مقاطعك من صفحة الموسيقى (تبويب المكتبة الصوتية) مرة واحدة، وستتوفر هنا وفي كل مكان."
+                        else "لا نتائج مطابقة.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().height(320.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        items(visible.size) { i ->
+                            val e = visible[i]
+                            val missing = e.id in missingIds
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(
+                                        if (missing) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.30f)
+                                        else MaterialTheme.colorScheme.surface
+                                    )
+                                    .clickable(enabled = !missing) { onPick(e.id) }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        e.title ?: "",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        (e.category ?: "") + if (missing) " · مفقود من القرص" else "",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (missing) MaterialTheme.colorScheme.error
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (!missing) {
+                                    Text(
+                                        "تعيين",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("إغلاق") }
+        }
     )
 }
 

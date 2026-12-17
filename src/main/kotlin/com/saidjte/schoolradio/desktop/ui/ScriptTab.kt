@@ -3,6 +3,7 @@ package com.saidjte.schoolradio.desktop.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,7 +22,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -63,6 +67,15 @@ fun ScriptTab(vm: AppViewModel) {
     // تراجع/إعادة السكريبت (v0.39.0) — أزرار الشريط وحارسا Ctrl+Z/Ctrl+Y
     val scriptCanUndo by vm.scriptCanUndo.collectAsState()
     val scriptCanRedo by vm.scriptCanRedo.collectAsState()
+    // مجلدات السكريبت (v0.57.0): كل مجلد برنامج — القائمة تعرض فقرات النشط
+    val folders by vm.scriptFolders.collectAsState()
+    val activeFolderId by vm.activeScriptFolderId.collectAsState()
+    val activeFolder = folders.firstOrNull { it.id == activeFolderId }
+    // الفقرات المعروضة: فقرات المجلد النشط (وفقرات غير المصنّفة إن لم يكن مجلدات)
+    val visibleSections = remember(script, folders, activeFolderId) {
+        if (folders.isEmpty()) script
+        else vm.folderSections(activeFolderId ?: -1L)
+    }
 
     var editorSection by remember { mutableStateOf<ScriptSection?>(null) }
     var showCreate by remember { mutableStateOf(false) }
@@ -70,6 +83,14 @@ fun ScriptTab(vm: AppViewModel) {
     var fontSp by remember { mutableStateOf(30f) }
     var showOverlay by remember { mutableStateOf(false) }
     val readScroll = rememberScrollState()
+
+    // مجلدات السكريبت (v0.57.0): حوارات الإدارة
+    var showNewFolder by remember { mutableStateOf(false) }
+    var showRenameFolder by remember { mutableStateOf(false) }
+    var deleteFolderTarget by remember { mutableStateOf<com.saidjte.schoolradio.desktop.data.ScriptFolder?>(null) }
+    var moveSectionMenu by remember { mutableStateOf(false) }
+    var moveSectionTarget by remember { mutableStateOf<ScriptSection?>(null) }
+    var newFolderText by remember { mutableStateOf("") }
 
     // قوالب السكريبت وتصدير PDF (v0.30.0)
     var showTemplates by remember { mutableStateOf(false) }
@@ -92,6 +113,76 @@ fun ScriptTab(vm: AppViewModel) {
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // ---- شريط المجلدات: تبويبات برامج (v0.57.0) ----
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+            ) {
+                folders.forEach { f ->
+                    val selected = f.id == activeFolderId
+                    Text(
+                        "📁 ${f.name} (${f.sectionIds.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                        color = if (selected) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                else MaterialTheme.colorScheme.surface
+                            )
+                            .clickable { vm.selectScriptFolder(f.id) }
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    )
+                }
+                if (folders.isEmpty()) {
+                    Text(
+                        "كل الفقرات في قائمة واحدة — أنشئ مجلدًا لكل برنامج لتنظيم عملك",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Text(
+                    "مجلد جديد",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f))
+                        .clickable {
+                            newFolderText = ""
+                            showNewFolder = true
+                        }
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                )
+                if (folders.size > 1) {
+                    Text(
+                        "تسمية",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                newFolderText = activeFolder?.name ?: ""
+                                showRenameFolder = true
+                            }
+                            .padding(horizontal = 10.dp, vertical = 7.dp)
+                    )
+                    Text(
+                        "حذف المجلد",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { deleteFolderTarget = activeFolder }
+                            .padding(horizontal = 10.dp, vertical = 7.dp)
+                    )
+                }
+            }
+
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -133,15 +224,17 @@ fun ScriptTab(vm: AppViewModel) {
                 )
             }
 
-            if (script.isEmpty()) {
+            if (visibleSections.isEmpty()) {
                 Text(
-                    "المجموع: لا فقرات بعد — أضف أول فقرة، أو ابدأ من «قوالب جاهزة» لتوليد سكريبت حلقة كامل بضغطة.",
+                    if (folders.isEmpty()) "المجموع: لا فقرات بعد — أضف أول فقرة، أو ابدأ من «قوالب جاهزة» لتوليد سكريبت حلقة كامل بضغطة."
+                    else "المجلد «${activeFolder?.name ?: ""}» فارغ — أضف فقرة جديدة أو انقل فقرات إليه من مجلد آخر.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             } else {
                 Text(
-                    "المجموع: ${script.size} فقرة · ${ScriptStats.totalWords(script)} كلمة · " +
-                            "زمن قراءة تقديري ${formatMs(ScriptStats.totalSeconds(script) * 1000)}",
+                    "المجلد «${activeFolder?.name ?: "كل الفقرات"}»: ${visibleSections.size} فقرة · " +
+                            "${ScriptStats.totalWords(visibleSections)} كلمة · " +
+                            "زمن قراءة تقديري ${formatMs(ScriptStats.totalSeconds(visibleSections) * 1000)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -151,7 +244,7 @@ fun ScriptTab(vm: AppViewModel) {
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                itemsIndexed(script) { index, section ->
+                itemsIndexed(visibleSections) { index, section ->
                     val isSelected = section.id == selectedId
                     Row(
                         modifier = Modifier
@@ -191,6 +284,33 @@ fun ScriptTab(vm: AppViewModel) {
                             text = "تحرير",
                             onClick = { editorSection = section }
                         )
+                        // نقل الفقرة إلى مجلد آخر (v0.57.0)
+                        if (folders.size > 1) {
+                            Box {
+                                SecondaryAction(
+                                    text = "نقل إلى مجلد ▾",
+                                    onClick = {
+                                        moveSectionTarget = section
+                                        moveSectionMenu = true
+                                    }
+                                )
+                                DropdownMenu(
+                                    expanded = moveSectionMenu && moveSectionTarget?.id == section.id,
+                                    onDismissRequest = { moveSectionMenu = false }
+                                ) {
+                                    folders.filter { it.id != activeFolderId }.forEach { f ->
+                                        DropdownMenuItem(
+                                            text = { Text("${f.name} (${f.sectionIds.size})", maxLines = 1) },
+                                            onClick = {
+                                                vm.assignSectionToFolder(section.id, f.id)
+                                                moveSectionMenu = false
+                                                moveSectionTarget = null
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         SecondaryAction(
                             text = "أعلى",
                             enabled = index > 0,
@@ -198,7 +318,7 @@ fun ScriptTab(vm: AppViewModel) {
                         )
                         SecondaryAction(
                             text = "أسفل",
-                            enabled = index < script.size - 1,
+                            enabled = index < visibleSections.size - 1,
                             onClick = { vm.moveSection(section.id, +1) }
                         )
                         SecondaryAction(
@@ -453,6 +573,83 @@ fun ScriptTab(vm: AppViewModel) {
     }
 
     // ============ حوارات التحرير والحذف ============
+    // حوارات المجلدات (v0.57.0): إنشاء/تسمية/حذف مجلد برنامج
+    if (showNewFolder) {
+        AlertDialog(
+            onDismissRequest = { showNewFolder = false },
+            title = { Text("مجلد برنامج جديد") },
+            text = {
+                OutlinedTextField(
+                    value = newFolderText,
+                    onValueChange = { newFolderText = it },
+                    modifier = Modifier.observesTextEditing(),
+                    placeholder = { Text("اسم البرنامج — مثل: برنامج فجر الخميس") },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (vm.createScriptFolder(newFolderText)) showNewFolder = false
+                    },
+                    enabled = newFolderText.isNotBlank()
+                ) { Text("إنشاء") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewFolder = false }) { Text("إلغاء") }
+            }
+        )
+    }
+    if (showRenameFolder && activeFolder != null) {
+        AlertDialog(
+            onDismissRequest = { showRenameFolder = false },
+            title = { Text("تسمية المجلد") },
+            text = {
+                OutlinedTextField(
+                    value = newFolderText,
+                    onValueChange = { newFolderText = it },
+                    modifier = Modifier.observesTextEditing(),
+                    placeholder = { Text("الاسم الجديد") },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val f = activeFolder
+                        if (f != null && vm.renameScriptFolder(f.id, newFolderText)) showRenameFolder = false
+                    },
+                    enabled = newFolderText.isNotBlank()
+                ) { Text("حفظ") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameFolder = false }) { Text("إلغاء") }
+            }
+        )
+    }
+    if (deleteFolderTarget != null) {
+        val df = deleteFolderTarget
+        AlertDialog(
+            onDismissRequest = { deleteFolderTarget = null },
+            title = { Text("حذف مجلد البرنامج") },
+            text = {
+                Text(
+                    "حذف مجلد «${df?.name}» و${df?.sectionIds?.size ?: 0} فقرة داخله نهائيًا؟\n" +
+                            "فقرات المجلد تُحذف معه — فقرات المجلدات الأخرى لا تُمس."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val t = deleteFolderTarget
+                    deleteFolderTarget = null
+                    if (t != null) vm.deleteScriptFolder(t.id)
+                }) { Text("حذف", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteFolderTarget = null }) { Text("إلغاء") }
+            }
+        )
+    }
     if (showCreate) {
         SectionEditorDialog(
             title = "فقرة جديدة",

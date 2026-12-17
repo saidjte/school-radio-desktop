@@ -2733,6 +2733,12 @@ object SelfTest {
                 // بمطابقة الأسماء داخل مجلد ونتيجة صادقة كم أُعيد وكم بقي.
                 selftestV56()
 
+                // ============ v0.57.0: القوائم المتعددة والمجلدات والبوابة ============
+                // طلب المستخدم: إصلاح «إلى القائمة» واسم القائمة الحالية، تنظيف
+                // صفحة الموسيقى، مكتبة مركزية، تحسين الميكروفون ضد التقطيع،
+                // مجلدات للسكريبت وربطها بالجدول، وقوائم تشغيل متعددة.
+                selftestV57()
+
             println("SELFTEST OK — version $APP_VERSION")
         } finally {
             tmp.listFiles()?.forEach { it.delete() }
@@ -3009,5 +3015,72 @@ object SelfTest {
         root.deleteRecursively()
         newDir.deleteRecursively()
         emptyDir.deleteRecursively()
+    }
+
+    /** كتلة فحص v0.57.0 — القوائم المتعددة والمجلدات والبوابة المضادة للتقطيع */
+    private fun selftestV57() {
+        val root = kotlin.io.path.createTempDirectory("selftest-v57").toFile()
+
+        // 1) القوائم المتعددة: نسخ بلا تكرار ونقل مع تصحيح المؤشر
+        val pstore = com.saidjte.schoolradio.desktop.data.PlaylistStore(File(root, "playlist.json"))
+        pstore.create("ب")
+        val idB = pstore.activeId()
+        pstore.setPaths(idB, listOf("/v57a.mp3", "/v57b.mp3"), 0)
+        val idA = pstore.playlists().first { it.name == "القائمة الرئيسية" }.id
+        check(pstore.copyInto(idB, idA) == 2) { "v57 copy count" }
+        pstore.setActive(idA)
+        check(pstore.paths().size == 2) { "v57 target got both" }
+        check(pstore.copyInto(idB, idA) == 0) { "v57 second copy adds nothing (all dups)" }
+        pstore.moveTrackBetween(idA, idB, "/v57a.mp3")
+        check(pstore.paths() == listOf("/v57b.mp3")) { "v57 moved out of active" }
+        check(pstore.playlists().first { it.id == idB }.paths == listOf("/v57a.mp3", "/v57b.mp3")) {
+            "v57 moved into target tail"
+        }
+
+        // 2) مجلدات السكريبت: أول فقرة تُنشئ المجلد الافتراضي، والإنشاء يُفعّل،
+        //    والحذف يزيل الفقرات معًا، وإعادة الفتح تحافظ
+        val sstore = com.saidjte.schoolradio.desktop.data.ScriptStore(File(root, "script.json"))
+        val s1 = sstore.add("افتتاحية v57", "نص")
+        check(sstore.folders().size == 1 && sstore.folders()[0].sectionIds == listOf(s1.id)) {
+            "v57 first section files into default folder"
+        }
+        val fb = sstore.createFolder("برنامج الفحص")!!
+        check(sstore.activeFolderId() == fb.id) { "v57 created folder becomes active" }
+        val s2 = sstore.add("فقرة ب", "نص")
+        check(sstore.folderSections(fb.id).map { it.id } == listOf(s2.id)) { "v57 new section enters active folder" }
+        val reopened = com.saidjte.schoolradio.desktop.data.ScriptStore(File(root, "script.json"))
+        check(reopened.folders().size == 2 && reopened.activeFolderId() == fb.id) { "v57 folders persist" }
+        val removed = reopened.deleteFolder(reopened.folders().first { it.name != "برنامج الفحص" }.id)
+        check(removed?.size == 1 && reopened.sections().map { it.id } == listOf(s2.id)) {
+            "v57 folder delete removes its sections"
+        }
+
+        // 3) البوابة المضادة للتقطيع: وقف قصير لا يغلق، وصمت مطول يغلق
+        val vp = com.saidjte.schoolradio.desktop.audio.VoiceProcessor()
+        vp.configure(44100, 1)
+        vp.setParams(
+            com.saidjte.schoolradio.desktop.audio.VoiceProcessor.Params(
+                gateOn = true, gateThresholdDb = -45f, gateReleaseMs = 450f
+            )
+        )
+        fun block(amp: Double): ShortArray {
+            val s = ShortArray(2048)
+            for (i in s.indices) {
+                s[i] = (amp * kotlin.math.sin(2.0 * Math.PI * 220.0 * i / 44100.0) * 32767.0).toInt().toShort()
+            }
+            vp.process(s, s.size, 1f)
+            return s
+        }
+        block(0.30)
+        block(0.01)
+        check(!vp.gateClosed) { "v57 inter-word pause keeps gate open" }
+        block(0.30)
+        check(!vp.gateClosed) { "v57 speech resumption still open" }
+        repeat(8) { block(0.001) }
+        check(vp.gateClosed) { "v57 sustained silence closes gate" }
+        block(0.30)
+        check(!vp.gateClosed) { "v57 onset opens instantly" }
+
+        root.deleteRecursively()
     }
 }

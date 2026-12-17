@@ -116,6 +116,37 @@ fun ScheduleTab(vm: AppViewModel) {
                     onClick = { showCreate = true },
                     enabled = canManage
                 )
+                // إضافة برنامج كامل من مجلدات السكريبت (v0.57.0): كل فقرات
+                // المجلد تصير بنودًا مرتبة مربوطة بسكريبتها على لوحة القراءة
+                val scriptFolders by vm.scriptFolders.collectAsState()
+                Box {
+                    var folderMenu by remember { mutableStateOf(false) }
+                    SecondaryAction(
+                        text = "إضافة برنامج ▾",
+                        enabled = canManage && scriptFolders.isNotEmpty(),
+                        onClick = { folderMenu = true }
+                    )
+                    DropdownMenu(
+                        expanded = folderMenu,
+                        onDismissRequest = { folderMenu = false }
+                    ) {
+                        scriptFolders.forEach { f ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        "${f.name} (${f.sectionIds.size} فقرة)",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                onClick = {
+                                    vm.addFolderToSchedule(f.id)
+                                    folderMenu = false
+                                }
+                            )
+                        }
+                    }
+                }
             }
 
             Row(
