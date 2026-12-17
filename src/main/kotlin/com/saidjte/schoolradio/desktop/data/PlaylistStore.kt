@@ -164,6 +164,66 @@ object PlaylistMath {
         }
         return if (current - 1 >= 0) current - 1 else size - 1
     }
+
+    // ================= عمليات القوائم المتعددة (v0.57.0) =================
+
+    /**
+     * نسخ قائمة إلى أخرى — منطق خالص: مسارات المصدر تُلحق بذيل الهدف بلا
+     * تكرار (مسارات الهدف القائمة تُتخطى)، والمصدر لا يُمس. يعيد زوجًا
+     * (عدد المُلحق، الوثيقة الجديدة) أو null إن لم توجد إحدى القائمتين.
+     */
+    fun copyInto(d: PlaylistDoc, sourceId: Long, targetId: Long): Pair<Int, PlaylistDoc>? {
+        if (sourceId == targetId) return null
+        val src = d.playlists.firstOrNull { it.id == sourceId } ?: return null
+        val dst = d.playlists.firstOrNull { it.id == targetId } ?: return null
+        val existing = dst.paths.toHashSet()
+        val append = src.paths.filter { it !in existing }
+        if (append.isEmpty()) return 0 to d
+        val newTarget = dst.copy(paths = dst.paths + append)
+        return append.size to d.copy(
+            playlists = d.playlists.map { p -> if (p.id == targetId) newTarget else p }
+        )
+    }
+
+    /**
+     * نقل مسار واحد من قائمة إلى أخرى — منطق خالص: يُحذف من المصدر (مع
+     * تقييد مؤشره إن لزم) ويُلحق بالهدف إن لم يكن فيه. يعيد الوثيقة الجديدة
+     * أو null إن لم يتغير شيء (مسار غير موجود أو موجود في الهدف أصلًا).
+     */
+    fun moveTrackBetween(d: PlaylistDoc, sourceId: Long, targetId: Long, path: String): PlaylistDoc? {
+        if (sourceId == targetId) return null
+        val si = d.playlists.indexOfFirst { it.id == sourceId }
+        val ti = d.playlists.indexOfFirst { it.id == targetId }
+        if (si < 0 || ti < 0) return null
+        val src = d.playlists[si]
+        val dst = d.playlists[ti]
+        val pi = src.paths.indexOf(path)
+        if (pi < 0) return null
+        if (path in dst.paths) {
+            // موجود في الهدف أصلًا: يُحذف من المصدر فقط
+            val newSrc = removeFromSource(src, pi)
+            return d.copy(playlists = d.playlists.mapIndexed { k, p ->
+                when (k) { si -> newSrc; else -> p }
+            })
+        }
+        val newSrc = removeFromSource(src, pi)
+        val newDst = dst.copy(paths = dst.paths + path)
+        return d.copy(playlists = d.playlists.mapIndexed { k, p ->
+            when (k) { si -> newSrc; ti -> newDst; else -> p }
+        })
+    }
+
+    /** حذف مسار من قائمة مع تصحيح المؤشر داخل الحدود. */
+    private fun removeFromSource(src: NamedPlaylist, pathIndex: Int): NamedPlaylist {
+        val newPaths = src.paths.filterIndexed { i, _ -> i != pathIndex }
+        val newCur = when {
+            src.currentIndex == null -> null
+            src.currentIndex < pathIndex -> src.currentIndex
+            src.currentIndex == pathIndex -> (pathIndex - 1).coerceAtLeast(0)
+            else -> src.currentIndex - 1
+        }?.takeIf { it < newPaths.size }
+        return src.copy(paths = newPaths, currentIndex = newCur)
+    }
 }
 
 class PlaylistStore(private val file: File) {
@@ -215,6 +275,34 @@ class PlaylistStore(private val file: File) {
         doc = doc.copy(playlists = doc.playlists.mapIndexed { k, p ->
             if (k == i) p.copy(name = name.trim()) else p
         })
+        persist()
+        return true
+    }
+
+    /**
+     * نسخ قائمة إلى قائمة أخرى (v0.57.0): إلحاق مسارات المصدر بذيل الهدف مع
+     * تخطي المسارات الموجودة فيه أصلًا — منطق خالص قابل للاختبار في
+     * [PlaylistMath.copyInto]. لا يغيّر القائمة الجارية ولا مؤشر أيٍّ من القائمتين.
+     * يعيد عدد المسارات المُلحقة فعليًا (0 = لا جديد أو قائمة غير موجودة).
+     */
+    fun copyInto(sourceId: Long, targetId: Long): Int {
+        if (sourceId == targetId) return 0
+        val res = PlaylistMath.copyInto(doc, sourceId, targetId) ?: return 0
+        doc = res.second
+        persist()
+        return res.first
+    }
+
+    /**
+     * نقل مسار واحد من قائمة إلى أخرى (v0.57.0): يُحذف من مصدره ويُلحق بذيل
+     * الهدف (إن لم يكن فيه أصلًا). إزالة الجاري من قائمة غير جارية لا تمس
+     * التشغيل؛ والواجهة توقف المشغل قبل نقل الجاري من القائمة الجارية.
+     * يعيد true إن تغيّر شيء.
+     */
+    fun moveTrackBetween(sourceId: Long, targetId: Long, path: String): Boolean {
+        if (sourceId == targetId) return false
+        val res = PlaylistMath.moveTrackBetween(doc, sourceId, targetId, path) ?: return false
+        doc = res
         persist()
         return true
     }

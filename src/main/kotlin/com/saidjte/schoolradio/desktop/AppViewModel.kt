@@ -80,6 +80,8 @@ import com.saidjte.schoolradio.desktop.data.StudioLayoutLogic
 import com.saidjte.schoolradio.desktop.data.ScheduleStore
 import com.saidjte.schoolradio.desktop.data.SegmentTimerLogic
 import com.saidjte.schoolradio.desktop.data.ScriptSection
+import com.saidjte.schoolradio.desktop.data.ScriptFolder
+import com.saidjte.schoolradio.desktop.data.ScriptStats
 import com.saidjte.schoolradio.desktop.data.ScriptStore
 import com.saidjte.schoolradio.desktop.data.ScriptTemplate
 import com.saidjte.schoolradio.desktop.data.ScriptTemplatesLogic
@@ -399,6 +401,33 @@ class AppViewModel {
         pads[slot] = JinglePad(index = slot, path = file.absolutePath, title = JingleWallLogic.titleForFile(file))
         _jinglePads.value = pads
         persistJingleWall()
+        return true
+    }
+
+    /**
+     * تعيين مقطع من المكتبة الصوتية على موضع بالجدار (v0.57.0 — المكتبة
+     * المركزية): المسار من فهرس المكتبة، والعنوان عنوانها، والمفقود يُرفض
+     * برسالة صريحة لا صمتًا.
+     */
+    fun assignJingleFromLibrary(slot: Int, entryId: Long): Boolean {
+        if (slot !in 0 until JingleWallLogic.PAD_COUNT) return false
+        val e = libraryStore.entries().firstOrNull { it.id == entryId } ?: return false
+        val path = e.path
+        if (path.isNullOrBlank() || !File(path).isFile) {
+            _lastLibraryMessage.value = "تعذّر التعيين: ملف المقطع «${e.title ?: ""}» مفقود من القرص — أعد ربطه من المكتبة"
+            return false
+        }
+        val f = File(path)
+        if (f.extension.lowercase() !in PLAYABLE_EXTENSIONS) {
+            _lastLibraryMessage.value = "تعذّر التعيين: صيغة غير مدعومة (${f.extension})"
+            return false
+        }
+        jingles.stop(slot)
+        val pads = _jinglePads.value.toMutableList()
+        pads[slot] = JinglePad(index = slot, path = f.absolutePath, title = e.title ?: JingleWallLogic.titleForFile(f))
+        _jinglePads.value = pads
+        persistJingleWall()
+        _lastLibraryMessage.value = "عُيِّن «${e.title ?: ""}» على الموضع ${slot + 1}"
         return true
     }
 
@@ -731,11 +760,87 @@ class AppViewModel {
     /** وضع لوحة القراءة: المقطع المحدد وحده أو السكريبت كاملًا. */
     val fullScriptReading = MutableStateFlow(false)
 
+    // ---- مجلدات السكريبت (v0.57.0): كل مجلد برنامج إذاعي كامل ----
+    // _script تبقى القائمة الكاملة (الجدول ولوحة القراءة يعتمدانها)؛ الواجهة
+    // تعرض فقرات المجلد النشط فقط عبر scriptFolders/activeFolderSections.
+
+    private val _scriptFolders = MutableStateFlow(scriptStore.folders())
+    val scriptFolders: StateFlow<List<ScriptFolder>> = _scriptFolders.asStateFlow()
+
+    private val _activeScriptFolderId = MutableStateFlow(scriptStore.activeFolderId())
+    val activeScriptFolderId: StateFlow<Long?> = _activeScriptFolderId.asStateFlow()
+
+    /** فقرات المجلد النشط بالترتيب — ما تعرضه صفحة السكريبت. */
+    val activeFolderSections: List<ScriptSection>
+        get() = scriptStore.activeFolderSections()
+
+    /** فقرات مجلد محدد — لعرض برامج كاملة عند الربط بالجدول. */
+    fun folderSections(folderId: Long): List<ScriptSection> = scriptStore.folderSections(folderId)
+
+    private fun refreshScriptFoldersState() {
+        _scriptFolders.value = scriptStore.folders()
+        _activeScriptFolderId.value = scriptStore.activeFolderId()
+    }
+
+    /** إنشاء مجلد برنامج جديد وتفعيله. */
+    fun createScriptFolder(name: String): Boolean {
+        if (scriptStore.createFolder(name) == null) return false
+        refreshScriptFoldersState()
+        return true
+    }
+
+    fun renameScriptFolder(id: Long, name: String): Boolean {
+        if (!scriptStore.renameFolder(id, name)) return false
+        refreshScriptFoldersState()
+        return true
+    }
+
+    /**
+     * حذف مجلد وفقراته معًا — تحذير الواجهة يبين عدد الفقرات التي ستُحذف.
+     * الربط في الجدول بفقرات محذوفة يُنظَّف آليًا عند العرض (فقرة غير موجودة).
+     */
+    fun deleteScriptFolder(id: Long): Boolean {
+        pushScriptHistory()
+        val removed = scriptStore.deleteFolder(id) ?: run {
+            refreshScriptUndoStates()
+            return false
+        }
+        _script.value = scriptStore.sections()
+        if (_selectedSectionId.value != null && _selectedSectionId.value in removed) {
+            _selectedSectionId.value = _script.value.firstOrNull()?.id
+        }
+        refreshScriptFoldersState()
+        refreshScriptUndoStates()
+        return true
+    }
+
+    fun selectScriptFolder(id: Long): Boolean {
+        if (!scriptStore.setActiveFolder(id)) return false
+        refreshScriptFoldersState()
+        // التحديد ينتقل لأول فقرة في المجلد الجديد
+        _selectedSectionId.value = activeFolderSections.firstOrNull()?.id
+        scheduleSessionSave()
+        return true
+    }
+
+    /** نقل فقرة إلى مجلد آخر (من مجلدها الحالي). */
+    fun assignSectionToFolder(sectionId: Long, folderId: Long): Boolean {
+        if (!scriptStore.assignSectionToFolder(sectionId, folderId)) return false
+        refreshScriptFoldersState()
+        scheduleSessionSave()
+        return true
+    }
+
+    /** كل معرفات الفقرات الموجودة في أي مجلد (لا غير المصنّفة). */
+    fun sectionIsFiled(sectionId: Long): Boolean =
+        scriptStore.folders().any { sectionId in it.sectionIds }
+
     fun addSection(title: String, body: String) {
         pushScriptHistory()
         val s = scriptStore.add(title, body)
         _script.value = scriptStore.sections()
         _selectedSectionId.value = s.id
+        refreshScriptFoldersState()
         refreshScriptUndoStates()
     }
 
@@ -754,6 +859,7 @@ class AppViewModel {
         if (_selectedSectionId.value == id) {
             _selectedSectionId.value = _script.value.firstOrNull()?.id
         }
+        refreshScriptFoldersState()
         refreshScriptUndoStates()
     }
 
@@ -762,6 +868,7 @@ class AppViewModel {
         pushScriptHistory()
         scriptStore.move(id, delta)
         _script.value = scriptStore.sections()
+        refreshScriptFoldersState()
         refreshScriptUndoStates()
     }
 
@@ -800,6 +907,7 @@ class AppViewModel {
         val added = scriptStore.addAll(ScriptTemplatesLogic.drafts(template))
         _script.value = scriptStore.sections()
         _selectedSectionId.value = added.firstOrNull()?.id ?: _selectedSectionId.value
+        refreshScriptFoldersState()
         refreshScriptUndoStates()
     }
 
@@ -851,6 +959,30 @@ class AppViewModel {
         scheduleStore.update(id, title, kind, plannedSeconds, mediaPath, note, scriptSectionId)
         _schedule.value = scheduleStore.items()
         clampRun()
+    }
+
+    /**
+     * إضافة برنامج كامل إلى جدول الفقرات (v0.57.0 — ربط السكريبت بالجدول):
+     * كل فقرة في المجلد تصير بندًا في الجدول بترتيبها، نوعها «كلمة/قراءة»،
+     * مدتها زمن قراءتها التقديري، وتربط بفقرة السكريبت نفسها فتظهر آليًا
+     * على لوحة القراءة عند جريانها. يعيد عدد البنود المضافة.
+     */
+    fun addFolderToSchedule(folderId: Long): Int {
+        if (!canManage) return 0
+        val sections = folderSections(folderId)
+        if (sections.isEmpty()) return 0
+        sections.forEach { s ->
+            scheduleStore.add(
+                title = s.title.ifEmpty { "فقرة بلا عنوان" },
+                kind = SegmentKind.SPEECH,
+                plannedSeconds = ScriptStats.secondsFor(s.body),
+                mediaPath = null,
+                note = "",
+                scriptSectionId = s.id
+            )
+        }
+        _schedule.value = scheduleStore.items()
+        return sections.size
     }
 
     fun deleteScheduleItem(id: Long) {
@@ -1671,6 +1803,7 @@ class AppViewModel {
         if (sel == null || _script.value.none { it.id == sel }) {
             _selectedSectionId.value = _script.value.firstOrNull()?.id
         }
+        refreshScriptFoldersState()
         refreshScriptUndoStates()
         scheduleSessionSave()
     }
@@ -1972,6 +2105,105 @@ class AppViewModel {
         _playlist.value = _playlist.value + track
         playlistStore.setPaths(_activePlaylistId.value, _playlist.value.map { it.file.path }, _currentIndex.value)
         if (wasIdle) playAt(_playlist.value.indexOf(track))
+    }
+
+    /**
+     * إضافة مقطع مكتبة إلى قائمة محددة بالاسم (v0.57.0 — «إلى القائمة ▾»):
+     * تُلحق بذيل القائمة الهدف بلا تشغيل ولا تفعيل — المقطع يذهب حيث اختار
+     * المستخدم ويرى رسالة صادقة بذلك. القائمة الهدف إن كانت الجارية تُحدَّث
+     * واجهتها فورًا.
+     */
+    fun addLibraryEntryToPlaylist(entry: LibraryEntry, playlistId: Long) {
+        val f = File(entry.path ?: run {
+            _lastLibraryMessage.value = "تعذّرت الإضافة: المقطع بلا مسار — أعد ربطه أولًا"
+            return
+        })
+        if (!f.isFile) {
+            _lastLibraryMessage.value = "تعذّرت الإضافة: ملف «${entry.title ?: ""}» مفقود من القرص — أعد ربطه أولًا"
+            return
+        }
+        val target = playlistStore.playlists().firstOrNull { it.id == playlistId } ?: return
+        if (f.path in target.paths) {
+            _lastLibraryMessage.value = "المقطع «${entry.title ?: ""}» موجود في «${target.name}» أصلًا"
+            return
+        }
+        if (playlistId == _activePlaylistId.value) pushPlaylistHistory()
+        playlistStore.setPaths(
+            playlistId,
+            target.paths + f.path,
+            target.currentIndex ?: -1
+        )
+        if (playlistId == _activePlaylistId.value) loadActivePlaylistTracks()
+        _playlists.value = playlistStore.playlists()
+        _lastLibraryMessage.value = "أُضيف «${entry.title ?: ""}» إلى قائمة «${target.name}»"
+    }
+
+    /**
+     * نقل مقطع من القائمة الجارية إلى قائمة أخرى (v0.57.0 — «نقل إلى قائمة ▾»):
+     * الجاري المسموع لا يُنقل أثناء عزفه — الواجهة توقف المشغل أولًا. يعيد
+     * true إن تم النقل.
+     */
+    fun moveTrackToPlaylist(index: Int, targetId: Long): Boolean {
+        val list = _playlist.value
+        val track = list.getOrNull(index) ?: return false
+        if (targetId == _activePlaylistId.value) return false
+        val target = playlistStore.playlists().firstOrNull { it.id == targetId } ?: return false
+        pushPlaylistHistory()
+        val wasCurrent = index == _currentIndex.value
+        if (wasCurrent) {
+            player.stop()
+            player.awaitIdle(1500)
+        }
+        val ok = playlistStore.moveTrackBetween(_activePlaylistId.value, targetId, track.file.path)
+        if (!ok) {
+            refreshPlaylistUndoStates()
+            return false
+        }
+        loadActivePlaylistTracks()
+        _playlists.value = playlistStore.playlists()
+        _lastLibraryMessage.value = "نُقل «${track.title}» إلى قائمة «${target.name}»"
+        return true
+    }
+
+    /**
+     * إنشاء قائمة جديدة من كل مقاطع تصنيف في المكتبة (v0.57.0 — «قائمة من
+     * تصنيف»): الاسم = اسم التصنيف (إن تصادم يُلحق رقم). لا تُفعَّل — تبقى
+     * الجارية كما هي، والقائمة الجديدة جاهزة للاختيار من «القوائم ▾».
+     */
+    fun createPlaylistFromCategory(category: String): Boolean {
+        val paths = libraryStore.entries()
+            .filter { it.category == category && it.path != null && File(it.path).isFile }
+            .mapNotNull { it.path }
+        if (paths.isEmpty()) return false
+        val base = category.trim().ifEmpty { return false }
+        var name = base
+        var n = 2
+        val existing = playlistStore.playlists().map { it.name }.toHashSet()
+        while (name in existing) {
+            name = "$base $n"
+            n++
+        }
+        val created = playlistStore.create(name) ?: return false
+        playlistStore.setPaths(created.id, paths, -1)
+        // إعادة الجارية إلى ما كانت — الإنشاء فعّل الجديدة
+        playlistStore.setActive(_activePlaylistId.value)
+        refreshPlaylistState()
+        _lastLibraryMessage.value = "أُنشئت قائمة «$name» من $paths.size مقاطع تصنيف «$category»"
+        return true
+    }
+
+    /**
+     * نسخ محتوى قائمة إلى أخرى (v0.57.0 — «نسخ القائمة إلى ▾»): إلحاق بذيل
+     * الهدف بلا تكرار، والجارية لا تتغير.
+     */
+    fun copyPlaylistInto(sourceId: Long, targetId: Long): Boolean {
+        if (sourceId == targetId) return false
+        val added = playlistStore.copyInto(sourceId, targetId)
+        if (added <= 0) return false
+        _playlists.value = playlistStore.playlists()
+        val targetName = playlistStore.playlists().firstOrNull { it.id == targetId }?.name ?: ""
+        _lastLibraryMessage.value = "نُسخت $added مقطعًا إلى قائمة «$targetName»"
+        return true
     }
 
     private val _categoryCounts = MutableStateFlow<Map<String, Int>>(emptyMap())

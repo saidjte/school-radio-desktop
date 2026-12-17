@@ -161,13 +161,18 @@ object Pcm16 {
  */
 class VoiceProcessor {
 
-    /** معاملات المعالج — تُستبدل مرجعيًا فتقرؤها الكتلة التالية دفعة واحدة. */
+    /**
+     * معاملات المعالج — تُستبدل مرجعيًا فتقرؤها الكتلة التالية دفعة واحدة.
+     * v0.57.0 — بوابة مضادة للتقطيع: الإفلات الافتراضي صار 450ms (كان 250)
+     * فلا تغلق البوابة بين كلمات النطق المتقطع، والفتح يتماسك بعد 3 كتل فوق
+     * العتبة قبل الإغلاق (holdBlocks) كي لا يرفرف عند حدود العتبة.
+     */
     data class Params(
         val enabled: Boolean = true,
         val hpfOn: Boolean = true,
         val gateOn: Boolean = false,
         val gateThresholdDb: Float = -45f,
-        val gateReleaseMs: Float = 250f,
+        val gateReleaseMs: Float = 450f,
         val agcOn: Boolean = true,
         val agcTargetDb: Float = -18f,
         val agcMaxBoostDb: Float = 18f,
@@ -201,6 +206,7 @@ class VoiceProcessor {
     // حالات المغلفات
     private var gateEnv = doubleArrayOf()
     private var gateGain = 1.0
+    private var gateBelowRun = 0
     private var compEnv = doubleArrayOf()
     private var compGainDb = 0.0
 
@@ -235,7 +241,7 @@ class VoiceProcessor {
         presence = rebuild { it.peaking(fs, 3200.0, 0.0, 1.0) }
         air = rebuild { it.highShelf(fs, 8000.0, 0.0) }
         gateEnv = DoubleArray(ch); compEnv = DoubleArray(ch)
-        gateGain = 1.0; compGainDb = 0.0
+        gateGain = 1.0; gateBelowRun = 0; compGainDb = 0.0
         agcGainDb = 0.0
         agcCurrentDb = 0.0f
         envAlpha = 1.0 - exp(-1.0 / (0.010 * fs))
@@ -264,7 +270,9 @@ class VoiceProcessor {
                     }
                 }
             }
-            // 2) بوابة الضجيج: مغلف ذروة 10ms، هجوم كتلة واحدة، إفلات بالزمن المحدد
+            // 2) بوابة الضجيج (v0.57.0 مضادة للتقطيع): مغلف ذروة 10ms، فتح
+            //    شبه فوري، وإغلاق بعد 3 كتل متتالية تحت العتبة (~150ms تماسك)
+            //    كي لا تُقص بدايات الكلمات وتُقطّع النطق المتقطع بين السواكن
             if (p.gateOn) {
                 val thrAmp = Pcm16.dbToAmp(p.gateThresholdDb.toDouble())
                 val relAlpha = blockAlpha(p.gateReleaseMs.toDouble())
@@ -277,14 +285,17 @@ class VoiceProcessor {
                     }
                 }
                 val anyAbove = (0 until channels).any { gateEnv[it] >= thrAmp }
-                val target = if (anyAbove) 1.0 else 0.0
-                val alpha = if (target > gateGain) 0.8 else relAlpha
+                // تماسك الإغلاق: لا تغلق قبل 3 كتل متتالية تحت العتبة
+                if (anyAbove) gateBelowRun = 0 else gateBelowRun++
+                val target = if (gateBelowRun >= 3) 0.0 else 1.0
+                val alpha = if (target > gateGain) 0.9 else relAlpha
                 gateGain += (target - gateGain) * alpha
                 gateClosed = gateGain < 0.5
                 val g = gateGain
                 for (i in 0 until count) work[i] = (work[i] * g).toFloat()
             } else {
                 gateClosed = false
+                gateBelowRun = 0
             }
             // 3) توحيد الكسب الأوتوماتيكي AGC: مستوى نطق ثابت مهما بعد المذيع عن
             //    الميكروفون — هجوم بطيء صعودًا (بلا مضخّ)، وإفلات أسرع نزولًا،

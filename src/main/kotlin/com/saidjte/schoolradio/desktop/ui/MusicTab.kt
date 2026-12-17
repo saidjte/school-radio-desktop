@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -406,6 +408,10 @@ private fun PlaylistPane(vm: AppViewModel) {
     var showDeletePlaylist by remember { mutableStateOf(false) }
     var nameText by remember { mutableStateOf("") }
     var queueQuery by remember { mutableStateOf("") }
+    // نقل/أدوات القائمة (v0.57.0): مقطع منتظر النقل + قائمة الأدوات المجمعة
+    var moveTrackTarget by remember { mutableStateOf<Int?>(null) }
+    var moveTrackMenu by remember { mutableStateOf(false) }
+    var toolsMenu by remember { mutableStateOf(false) }
 
     // قائمة حية مُصفّاة بالبحث — البحث لا يغيّر القائمة نفسها
     val visible = remember(playlist, queueQuery) {
@@ -418,7 +424,9 @@ private fun PlaylistPane(vm: AppViewModel) {
     }
     val totalMs = playlist.sumOf { it.durationMs }
 
-    // شريط إدارة القوائم المسماة
+    // شريط إدارة القوائم المسماة (v0.57.0): شارة اسم القائمة الجارية صارت
+    // بطاقة ظاهرة دومًا — حتى القائمة الفارغة يظهر اسمها بجوار العدّاد، فلا
+    // يضيع المذيع بعد أول مقطع أضافه عن معرفة القائمة التي يعمل عليها
     Row(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -460,12 +468,17 @@ private fun PlaylistPane(vm: AppViewModel) {
         )
         SecondaryAction(text = "حذف", onClick = { showDeletePlaylist = true })
         Spacer(Modifier.weight(1f))
+        // شارة القائمة الجارية: اسم + عدد — دائمة الظهور لا نص جانبي خافت
         Text(
-            shortenName(activeName, 16) + " · ${playlist.size} مقطعًا" +
+            "🎼 " + activeName.ifEmpty { "قائمة بلا اسم" } + " · ${playlist.size} مقطعًا" +
                     if (totalMs > 0) " · ${formatMs(totalMs)}" else "",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            // عند تضيّق الحيّز (كحجم خط كبير) يُقتطع بعلامة بدل التفاف حرفًا حرفًا
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onPrimaryContainer,
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(MaterialTheme.colorScheme.primaryContainer)
+                .padding(horizontal = 10.dp, vertical = 5.dp),
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Ellipsis
@@ -483,7 +496,9 @@ private fun PlaylistPane(vm: AppViewModel) {
         )
     }
 
-    // شريط تعبئة القائمة
+    // شريط تعبئة القائمة (v0.57.0 — تنظيف الصفحة): الأفعال الشائعة ظاهرة،
+    // والنادرة (مسح/تراجع/إعادة/نسخ) مجموعة في «أدوات ▾» — الصف كان يزدحم
+    // بستة أزرار فتختفي أزرار عند الخط الكبير
     Row(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -502,23 +517,46 @@ private fun PlaylistPane(vm: AppViewModel) {
                 if (dir != null) vm.addFolder(dir)
             }
         )
-        SecondaryAction(
-            text = "مسح القائمة",
-            onClick = { vm.clearPlaylist() },
-            enabled = playlist.isNotEmpty()
-        )
-        // تراجع/إعادة القائمة (v0.39.0): سجل لقطات لكل تغيير — الإضافة والحذف
-        // والترتيب والتفريغ كلها ترتد بضغطة أو Ctrl+Z/Ctrl+Y
-        SecondaryAction(
-            text = "تراجع",
-            onClick = { vm.undoPlaylist() },
-            enabled = canUndo
-        )
-        SecondaryAction(
-            text = "إعادة",
-            onClick = { vm.redoPlaylist() },
-            enabled = canRedo
-        )
+        Box {
+            SecondaryAction(text = "أدوات ▾", onClick = { toolsMenu = true })
+            DropdownMenu(expanded = toolsMenu, onDismissRequest = { toolsMenu = false }) {
+                DropdownMenuItem(
+                    text = { Text("مسح القائمة (${playlist.size} مقطعًا)") },
+                    enabled = playlist.isNotEmpty(),
+                    onClick = {
+                        vm.clearPlaylist()
+                        toolsMenu = false
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text(if (canUndo) "تراجع عن آخر تغيير" else "تراجع (لا سجل)") },
+                    enabled = canUndo,
+                    onClick = {
+                        vm.undoPlaylist()
+                        toolsMenu = false
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text(if (canRedo) "إعادة آخر تراجع" else "إعادة (لا سجل)") },
+                    enabled = canRedo,
+                    onClick = {
+                        vm.redoPlaylist()
+                        toolsMenu = false
+                    }
+                )
+                // نسخ القائمة الجارية إلى قائمة أخرى: إلحاق بذيل الهدف بلا تكرار
+                playlists.filter { it.id != activeId }.forEach { p ->
+                    DropdownMenuItem(
+                        text = { Text("نسخ القائمة إلى «${p.name}» (${p.paths.size})") },
+                        enabled = playlist.isNotEmpty(),
+                        onClick = {
+                            vm.copyPlaylistInto(activeId, p.id)
+                            toolsMenu = false
+                        }
+                    )
+                }
+            }
+        }
     }
 
     if (playlist.isEmpty()) {
@@ -602,6 +640,38 @@ private fun PlaylistPane(vm: AppViewModel) {
                         enabled = index < playlist.size - 1,
                         onClick = { vm.moveTrack(index, +1) }
                     )
+                    // نقل المقطع إلى قائمة أخرى (v0.57.0) — الجاري يُوقف أولًا
+                    Box {
+                        SecondaryAction(
+                            text = "نقل ⟶",
+                            enabled = playlists.size > 1,
+                            onClick = {
+                                moveTrackTarget = index
+                                moveTrackMenu = true
+                            }
+                        )
+                        DropdownMenu(
+                            expanded = moveTrackMenu && moveTrackTarget == index,
+                            onDismissRequest = { moveTrackMenu = false }
+                        ) {
+                            playlists.filter { it.id != activeId }.forEach { p ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "${p.name} (${p.paths.size})",
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    onClick = {
+                                        vm.moveTrackToPlaylist(index, p.id)
+                                        moveTrackMenu = false
+                                        moveTrackTarget = null
+                                    }
+                                )
+                            }
+                        }
+                    }
                     }
                     SecondaryAction(
                         text = "إزالة",
@@ -669,6 +739,9 @@ private fun LibraryPane(vm: AppViewModel) {
     val query by vm.libraryQuery.collectAsState()
     val missingIds by vm.missingLibraryIds.collectAsState()
     val message by vm.lastLibraryMessage.collectAsState()
+    // قوائم التشغيل لإسناد «إلى القائمة ▾» (v0.57.0)
+    val playlists by vm.playlists.collectAsState()
+    val activeId by vm.activePlaylistId.collectAsState()
 
     var selectedCategory by remember { mutableStateOf<String?>(null) }
     var showImportDialog by remember { mutableStateOf(false) }
@@ -678,6 +751,9 @@ private fun LibraryPane(vm: AppViewModel) {
     var newCategoryText by remember { mutableStateOf("") }
     var moveTarget by remember { mutableStateOf<LibraryEntry?>(null) }
     var moveMenu by remember { mutableStateOf(false) }
+    // «إلى القائمة ▾» (v0.57.0): مقطع منتظر + قائمة منسدلة بالقوائم
+    var toPlaylistTarget by remember { mutableStateOf<LibraryEntry?>(null) }
+    var toPlaylistMenu by remember { mutableStateOf(false) }
     // حوار تأكيد مسح المكتبة كلها (v0.56.0) — فعل مدمر فلا يتم بضغطة واحدة
     var showClearLibrary by remember { mutableStateOf(false) }
 
@@ -740,6 +816,26 @@ private fun LibraryPane(vm: AppViewModel) {
                 if (dir != null) vm.relinkLibraryFromFolder(dir)
             }
         )
+        // قائمة من تصنيف (v0.57.0): كل مقاطع التصنيف تصير قائمة مسماة جاهزة
+        Box {
+            var catMenu by remember { mutableStateOf(false) }
+            SecondaryAction(
+                text = "قائمة من تصنيف ▾",
+                enabled = categories.any { (counts[it] ?: 0) > 0 },
+                onClick = { catMenu = true }
+            )
+            DropdownMenu(expanded = catMenu, onDismissRequest = { catMenu = false }) {
+                categories.filter { (counts[it] ?: 0) > 0 }.forEach { c ->
+                    DropdownMenuItem(
+                        text = { Text("$c (${counts[c] ?: 0})", maxLines = 1) },
+                        onClick = {
+                            vm.createPlaylistFromCategory(c)
+                            catMenu = false
+                        }
+                    )
+                }
+            }
+        }
         Spacer(Modifier.weight(1f))
         Text(
             "${entries.size} ملفًا" +
@@ -758,25 +854,39 @@ private fun LibraryPane(vm: AppViewModel) {
         modifier = Modifier.fillMaxWidth().observesTextEditing()
     )
 
-    // رقائق التصنيفات بعدد مقاطع كل تصنيف
+    // رقائق التصنيفات (v0.57.0): تمرير أفقي مع مؤشر «+N» للتصنيفات الخارجة عن
+    // العرض — الاختفاء الصامت بعد عدد معين كان يوهم عدم وجودها؛ الآن العدد
+    // الكلي ظاهر دومًا والتصنيفات كلها قابلة للوصول بالسحب
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
+        verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        FilterChip(
-            selected = selectedCategory == null,
-            onClick = { selectedCategory = null },
-            label = { Text("الكل (${entries.size})") }
-        )
-        categories.forEach { c ->
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
             FilterChip(
-                selected = selectedCategory == c,
-                onClick = { selectedCategory = if (selectedCategory == c) null else c },
-                label = { Text("$c (${counts[c] ?: 0})") }
+                selected = selectedCategory == null,
+                onClick = { selectedCategory = null },
+                label = { Text("الكل (${entries.size})") }
             )
+            categories.forEach { c ->
+                FilterChip(
+                    selected = selectedCategory == c,
+                    onClick = { selectedCategory = if (selectedCategory == c) null else c },
+                    label = { Text("$c (${counts[c] ?: 0})") }
+                )
+            }
         }
+        // عدّاد ثابت يُظهر حجم المكتبة الكلي حتى مع التمرير
+        Text(
+            "${categories.size} تصنيفًا",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 4.dp)
+        )
     }
 
     message?.let {
@@ -844,10 +954,39 @@ private fun LibraryPane(vm: AppViewModel) {
                             text = "التالي ▸",
                             onClick = { vm.playNextFromLibrary(entry) }
                         )
-                        SecondaryAction(
-                            text = "إلى القائمة",
-                            onClick = { vm.addLibraryToPlaylist(entry) }
-                        )
+                        // «إلى القائمة» (v0.57.0): حوار اختيار القائمة الهدف —
+                        // واحد أو أكثر، والافتراضي الجارية. سابقًا كان يضاف
+                        // للجارية صامتًا فلا يعرف المستخدم أين ذهب المقطع.
+                        Box {
+                            SecondaryAction(
+                                text = "إلى القائمة ▾",
+                                onClick = {
+                                    toPlaylistTarget = entry
+                                    toPlaylistMenu = true
+                                }
+                            )
+                            DropdownMenu(
+                                expanded = toPlaylistMenu && toPlaylistTarget?.id == entry.id,
+                                onDismissRequest = { toPlaylistMenu = false }
+                            ) {
+                                playlists.forEach { p ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                (if (p.id == activeId) "● " else "") + "${p.name} (${p.paths.size})",
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        },
+                                        onClick = {
+                                            vm.addLibraryEntryToPlaylist(entry, p.id)
+                                            toPlaylistMenu = false
+                                            toPlaylistTarget = null
+                                        }
+                                    )
+                                }
+                            }
+                        }
                         // نقل المقطع إلى تصنيف آخر
                         Box {
                             SecondaryAction(
@@ -971,34 +1110,49 @@ private fun ImportCategoryDialog(
     onDismiss: () -> Unit
 ) {
     var chosen by remember { mutableStateOf(categories.firstOrNull() ?: "فقرات متنوعة") }
+    var query by remember { mutableStateOf("") }
+    // v0.57.0: مع تصنيفات مخصصة كثيرة كانت القائمة تفيض عن الحوار فتختفي
+    // أسماء التصنيفات بعد حد معين — الآن بحث + قائمة قابلة للتمرير بسقف
+    val visible = remember(categories, query) {
+        if (query.isBlank()) categories
+        else categories.filter { it.contains(query.trim(), ignoreCase = true) }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("تصنيف الملفات المستوردة") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    "اختر تصنيفًا (${categories.size} تصنيفًا):",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("بحث في ${categories.size} تصنيفًا…") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().observesTextEditing()
                 )
-                categories.forEach { c ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(
-                                if (chosen == c) MaterialTheme.colorScheme.primaryContainer
-                                else MaterialTheme.colorScheme.surface
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    items(visible.size) { i ->
+                        val c = visible[i]
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (chosen == c) MaterialTheme.colorScheme.primaryContainer
+                                    else MaterialTheme.colorScheme.surface
+                                )
+                                .clickable { chosen = c }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                c,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = if (chosen == c) FontWeight.Bold else FontWeight.Normal
                             )
-                            .clickable { chosen = c }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            c,
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = if (chosen == c) FontWeight.Bold else FontWeight.Normal
-                        )
+                        }
                     }
                 }
             }

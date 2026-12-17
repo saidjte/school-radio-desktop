@@ -129,3 +129,12 @@ compose.desktop {
         }
     }
 }
+
+// فحص ذاتي محلي (v0.57.0): يشغّل SelfTest.run() بلا واجهة — نفس عقد الجرة المنشورة
+tasks.register<JavaExec>("selftest") {
+    group = "verification"
+    description = "يشغّل الفحص الذاتي المدمج بلا واجهة"
+    dependsOn("classes")
+    mainClass = "com.saidjte.schoolradio.desktop.SelfTestRunnerKt"
+    classpath = sourceSets["main"].runtimeClasspath
+}
